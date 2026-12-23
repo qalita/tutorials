@@ -128,18 +128,21 @@ an earlier version if you use SSO.
    index.
 2. Set `QALITA_API_TOKEN_EXPIRE_MINUTES` on the `backend` service, as in the
    compose file above. API token expiry is enforced since 3.2.2, and the backend
-   default is only 7 days. The value applies to tokens created afterwards.
-3. List the API tokens that have already expired:
+   default is only 7 days. The value applies to new tokens: an existing token
+   keeps its expiry date until you regenerate it.
+3. List the API tokens that are still valid:
 
    ```bash
    docker compose exec -e PGPASSWORD=password db psql -U qalita -d qalitadb -c \
-     "select u.login, t.type, t.expire_at from tokens t join users u on u.id = t.user_id where t.type = 'api' and t.expire_at < now();"
+     "select u.login, u.account_type, t.expire_at from tokens t join users u on u.id = t.user_id where t.type = 'api' and t.expire_at > now();"
    ```
 
-   A worker needs the latest API token of its user. If its token is expired or
-   outdated, or if its user signs in with Microsoft, Google or Apple (the
-   upgrade deletes the tokens of those accounts), create a new one after the
-   upgrade and set it in `QALITA_WORKER_TOKEN`.
+   After the upgrade, regenerate the token from the user profile and set it in
+   `QALITA_WORKER_TOKEN` for every worker whose user is not in this list, is
+   about to expire, or signs in with Microsoft, Google or Apple (the upgrade
+   deletes the tokens of those accounts). Expired tokens may already be deleted,
+   so do not look for them in the table. A refused worker logs
+   `Token is whether invalid or expired`.
 4. If you use AI endpoints or MCP servers on your own network (Ollama, vLLM...),
    list them in `QALITA_OUTBOUND_ALLOWED_HOSTS`. The backend refuses them
    otherwise. The host of `LLM_ENDPOINT_URL` is always allowed.
@@ -149,20 +152,20 @@ an earlier version if you use SSO.
    3.2.1 returned them through the API.
 
 To roll back, downgrade the schema first, while the 3.3.1 backend still runs,
-then restore the previous tags. For 2.18.0 or 3.0.0:
+then restore the previous tags. The revision depends on the version you go back
+to: `r20260802_scores` for 2.18.0, `r20260825_access_mode` for 3.0.0.
 
 ```bash
-docker compose exec backend alembic -c /app/alembic/alembic.ini downgrade r20260825_access_mode
+docker compose exec backend alembic -c /app/alembic/alembic.ini downgrade r20260802_scores
 ```
 
 The SSO passwords and tokens removed by the upgrade do not come back.
 
 #### Upgrading from 2.x to 3.x
 
-Follow these steps together with the ones above. The 3.0.0 platform brings no
-database migration of its own; those of the later versions are covered above.
-What changes in 3.0.0 is the frontend, which now bootstraps
-its session from `GET /api/v3/session`, a route the backend only serves in the
+Follow these steps together with the ones above. The database migrations
+run when the backend starts. What changes in 3.0.0 is the frontend, which now
+bootstraps its session from `GET /api/v3/session`, a route the backend only serves in the
 `dual` API mode.
 
 1. Set `QALITA_API_MODE=dual` on the `backend` service (already present in the
@@ -190,6 +193,6 @@ Users are asked to sign in again once: sessions opened on 2.x are not carried
 over by the v3 session boundary. Worker API tokens created on 2.x keep working
 as long as they have not expired.
 
-Rolling back from 3.0.0 is the reverse tag change on `backend` and
-`frontendprod` together (and the worker if needed), then `docker compose up -d`.
-From 3.2.0 or later, downgrade the schema first, as shown above.
+To roll back, downgrade the schema first, as shown above, then change the tags of
+`backend` and `frontendprod` back together (and the worker if needed) and run
+`docker compose up -d`.
