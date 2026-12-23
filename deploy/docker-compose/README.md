@@ -27,8 +27,8 @@ Use the username and license key provided with your subscription when prompted.
 > The images are pinned to a released version. `registry.qalita.io` only serves
 > versioned tags — `latest` is not available. Replace the tags with the versions
 > you were licensed for. Platform components and the worker are versioned
-> independently: the worker follows the CLI release train, so its tag is
-> normally ahead of the platform's.
+> independently: the worker follows the CLI release train and the documentation
+> has its own, so their tags differ from the platform's.
 
 ### 2. Copy the deployment files
 
@@ -116,11 +116,52 @@ docker compose up -d
 Worker upgrades are safe to do on their own: the state volume survives, and the
 worker re-registers under the same name.
 
+#### Upgrading to 3.3.1
+
+This stack runs platform 3.3.1, worker `cli:3.2.3` and documentation `3.2.4`.
+Platform 3.2.3 closes a critical flaw: accounts created by Microsoft, Google or
+Apple could be opened with their own e-mail address as password. Do not stay on
+an earlier version if you use SSO.
+
+1. Back up the `data` volume. The backend changes the database schema when it
+   starts, and the 3.2.0 migration blocks writes to `jobs` while it builds an
+   index.
+2. Set `QALITA_API_TOKEN_EXPIRE_MINUTES` on the `backend` service, as in the
+   compose file above. API token expiry is enforced since 3.2.2, and the backend
+   default is only 7 days. The value applies to tokens created afterwards.
+3. List the API tokens that have already expired:
+
+   ```bash
+   docker compose exec -e PGPASSWORD=password db psql -U qalita -d qalitadb -c \
+     "select u.login, t.type, t.expire_at from tokens t join users u on u.id = t.user_id where t.type = 'api' and t.expire_at < now();"
+   ```
+
+   A worker needs the latest API token of its user. If its token is expired or
+   outdated, or if its user signs in with Microsoft, Google or Apple (the
+   upgrade deletes the tokens of those accounts), create a new one after the
+   upgrade and set it in `QALITA_WORKER_TOKEN`.
+4. If you use AI endpoints or MCP servers on your own network (Ollama, vLLM...),
+   list them in `QALITA_OUTBOUND_ALLOWED_HOSTS`. The backend refuses them
+   otherwise. The host of `LLM_ENDPOINT_URL` is always allowed.
+5. Change the four tags, then `docker compose pull && docker compose up -d`.
+   Users sign in again once.
+6. Rotate the API keys of your AI configurations and MCP servers: versions before
+   3.2.1 returned them through the API.
+
+To roll back, downgrade the schema first, while the 3.3.1 backend still runs,
+then restore the previous tags. For 2.18.0 or 3.0.0:
+
+```bash
+docker compose exec backend alembic -c /app/alembic/alembic.ini downgrade r20260825_access_mode
+```
+
+The SSO passwords and tokens removed by the upgrade do not come back.
+
 #### Upgrading from 2.x to 3.x
 
-The 3.0.0 platform brings no database migration: the backend still runs
-`alembic upgrade head` at start and finds the schema already at head, so the
-data volume needs nothing. What changes is the frontend, which now bootstraps
+Follow these steps together with the ones above. The 3.0.0 platform brings no
+database migration of its own; those of the later versions are covered above.
+What changes in 3.0.0 is the frontend, which now bootstraps
 its session from `GET /api/v3/session`, a route the backend only serves in the
 `dual` API mode.
 
@@ -138,7 +179,7 @@ its session from `GET /api/v3/session`, a route the backend only serves in the
 5. `docker compose pull && docker compose up -d`, then check:
 
    ```bash
-   curl -s http://localhost:3080/api/v1/version            # {"version":"3.0.0"}
+   curl -s http://localhost:3080/api/v1/version            # {"version":"3.3.1"}
    curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3080/api/v3/session
    # 401 = route served (dual), 404 = backend still in legacy mode
    docker compose logs backend | grep 'API mode'           # API mode: dual
@@ -146,8 +187,9 @@ its session from `GET /api/v3/session`, a route the backend only serves in the
    ```
 
 Users are asked to sign in again once: sessions opened on 2.x are not carried
-over by the v3 session boundary. Worker API tokens created on 2.x keep working.
+over by the v3 session boundary. Worker API tokens created on 2.x keep working
+as long as they have not expired.
 
-Rolling back is the reverse tag change on `backend` and `frontendprod`
-together (and the worker if needed), then `docker compose up -d`: no schema
-change means the 2.x backend starts on the same data volume.
+Rolling back from 3.0.0 is the reverse tag change on `backend` and
+`frontendprod` together (and the worker if needed), then `docker compose up -d`.
+From 3.2.0 or later, downgrade the schema first, as shown above.
